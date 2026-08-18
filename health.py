@@ -3,6 +3,7 @@ import logging
 import time
 
 from connection_notifications import notify_reconnected
+from health_status import set_health_monitor_running, increment_reconnect_count
 from telegram_client import client
 
 
@@ -18,6 +19,7 @@ async def heartbeat():
     disconnected_at = None
 
     logger.info("💓 Health monitor started.")
+    set_health_monitor_running(True)
 
     try:
         while True:
@@ -64,6 +66,7 @@ async def heartbeat():
                     )
 
                     await notify_reconnected(downtime)
+                    increment_reconnect_count()
 
                     disconnected_at = None
 
@@ -72,5 +75,6 @@ async def heartbeat():
             await asyncio.sleep(CHECK_INTERVAL)
 
     except asyncio.CancelledError:
+        set_health_monitor_running(False)
         logger.info("💓 Health monitor stopped.")
         raise

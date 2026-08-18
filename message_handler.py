@@ -4,6 +4,7 @@ from telethon import events
 from telethon.errors import FileReferenceExpiredError
 
 from config import TARGET_USER_ID, DESTINATION_CHAT_ID
+from health_status import handle_command, is_health_command, increment_message_count
 from telegram_client import client
 
 
@@ -12,13 +13,27 @@ logger = logging.getLogger("telegram_archive")
 
 async def process_message(event):
     sender = await event.get_sender()
+    message = event.message
+
+    # --------------------------------
+    # Health/status commands from destination
+    # --------------------------------
+    if (
+        sender.id == DESTINATION_CHAT_ID
+        and message.text
+        and is_health_command(message.text)
+    ):
+        response = await handle_command(message.text)
+        await client.send_message(
+            DESTINATION_CHAT_ID, response
+        )
+        return
 
     # Ignore everyone except the configured target
     if sender.id != TARGET_USER_ID:
         return
 
     sender_name = getattr(sender, "first_name", "Unknown")
-    message = event.message
 
     logger.info("===================================")
     logger.info("New message from target")
@@ -180,6 +195,7 @@ async def process_message(event):
     else:
         logger.info("Type: Unknown")
 
+    increment_message_count()
     logger.info("===================================")
 
 

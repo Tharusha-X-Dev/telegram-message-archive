@@ -17,6 +17,7 @@ The application connects to a Telegram user account, listens for incoming messag
 - Graceful shutdown with cleanup
 - Startup self-test (account, target user, destination chat, send permission)
 - Structured logging with console and rotating file output
+- Health/status commands from the destination chat
 
 ## Architecture
 
@@ -29,6 +30,7 @@ main.py
   +-- message_handler.py      (message routing and forwarding)
   +-- connection_notifications.py  (connect/reconnect messages)
   +-- health.py               (background connectivity monitor)
+  +-- health_status.py        (health/status command handling)
   +-- shutdown.py             (graceful disconnect)
   +-- logger.py               (logging setup)
 
@@ -84,9 +86,11 @@ telegram-message-archive/
 +-- message_handler.py      (message routing and forwarding)
 +-- connection_notifications.py  (connection/reconnection alerts)
 +-- health.py               (background health monitor)
++-- health_status.py        (health/status command handling)
 +-- startup_check.py        (pre-flight validation)
 +-- shutdown.py             (graceful shutdown)
 +-- logger.py               (logging configuration)
++-- test_health_status.py   (health/status command tests)
 |
 +-- logs/
 |   +-- app.log             (rotating, 5MB x 3 backups)
@@ -205,6 +209,47 @@ Health monitor started.
 | GIF | Forwards GIF with caption |
 | Document | Forwards file with name |
 | Other | Sends media type notification |
+
+## Health/Status Commands
+
+The destination chat can send commands to check the listener's health. Only the configured `DESTINATION_CHAT_ID` is authorized to use these commands.
+
+| Command | Description |
+|---|---|
+| `health` | Quick health summary |
+| `status` | Detailed status with metrics |
+| `uptime` | Application uptime only |
+
+### Example: `health`
+
+```text
+🟢 HEALTHY
+Telegram: Connected
+Listener: Running
+Health Monitor: Running
+Uptime: 3h 27m 14s
+```
+
+### Example: `status`
+
+```text
+📊 Telegram Listener Status
+
+🟢 Service: Running
+🟢 Telegram: Connected
+🟢 Health Monitor: Running
+⏱ Uptime: 3h 27m 14s
+📨 Messages processed: 42
+🔄 Reconnects: 3
+```
+
+### Example: `uptime`
+
+```text
+⏱ Uptime: 3h 27m 14s
+```
+
+Commands are case-insensitive. Messages from any other chat or user are ignored for these commands.
 
 ## Reliability
 
