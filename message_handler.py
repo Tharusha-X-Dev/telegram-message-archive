@@ -1,6 +1,7 @@
 import logging
 
 from telethon import events
+from telethon.errors import FileReferenceExpiredError
 
 from config import TARGET_USER_ID, DESTINATION_CHAT_ID
 from telegram_client import client
@@ -189,6 +190,12 @@ def register_handlers():
 
         try:
             await process_message(event)
+
+        except FileReferenceExpiredError:
+            logger.warning(
+                "Media could not be resent because Telegram "
+                "marked the media reference as unavailable."
+            )
 
         except Exception:
             logger.exception("Error processing message")
