@@ -166,8 +166,9 @@ TELEGRAM_API_HASH=your_api_hash
 TARGET_USER_ID=your_target_user_id
 DESTINATION_CHAT_ID=your_destination_chat_id
 
-DIALOG_RESET_STICKER_SET=YourStickerSetShortName
-DIALOG_RESET_STICKER_INDEX=0
+DIALOG_RESET_STICKER_SET=gogoli_pack_4
+DIALOG_RESET_STICKER_INDICES=0,1,2,5,10
+# DIALOG_RESET_STICKER_INDEX=0
 ```
 
 | Variable | Description |
@@ -180,8 +181,8 @@ DIALOG_RESET_STICKER_INDEX=0
 | `DIALOG_MONITOR_TIMEOUT` | Seconds before a dialog scan is treated as a failed poll (default `15`) |
 | `DIALOG_ABSENT_CONFIRMATIONS` | Consecutive successful ABSENT polls required before action (default `2`) |
 | `DIALOG_RESET_STICKER_SET` | Preferred sticker source: sticker pack short name (from the pack URL, `t.me/addstickers/<short_name>`) |
-| `DIALOG_RESET_STICKER_INDEX` | Zero-based sticker index inside that pack (default `0`) |
-| `DIALOG_RESET_STICKER_FILE` | Optional local `.webp` path. Used only if `DIALOG_RESET_STICKER_SET` is unset. May upload as a document rather than a sticker. |
+| `DIALOG_RESET_STICKER_INDICES` | Comma-separated zero-based Telegram sticker-set document indices. One index is chosen at random for each confirmed dialog reset. Takes precedence over `DIALOG_RESET_STICKER_INDEX`. |
+| `DIALOG_RESET_STICKER_INDEX` | Backward-compatible single sticker index (default `0` = first sticker). Used only when `DIALOG_RESET_STICKER_INDICES` is unset. |
 
 ## Running
 
@@ -291,21 +292,32 @@ The monitor shares the existing Telethon client and event loop. It does not crea
 
 ### Sticker configuration
 
+Indices start at **0** and follow Telegram's sticker-set **document order** (first sticker in the pack = `0`, second = `1`, and so on). Do not use the visual grid row/column numbers from the Telegram UI.
+
 Preferred (real Telegram sticker, Telethon 1.44):
 
 1. Open the sticker pack in Telegram and copy the short name from `https://t.me/addstickers/<short_name>`.
 2. Set `DIALOG_RESET_STICKER_SET=<short_name>`.
-3. Optionally set `DIALOG_RESET_STICKER_INDEX` (default `0` = first sticker in the pack).
+3. Set one or more document indices. For multiple stickers, use:
+
+```env
+DIALOG_RESET_STICKER_SET=gogoli_pack_4
+DIALOG_RESET_STICKER_INDICES=0,1,2,5,10
+```
+
+Each confirmed PRESENT → ABSENT event randomly selects **exactly one** index from that list and sends that sticker. The same sticker may be selected again on a later event; randomness does not guarantee uniqueness across events. Invalid indices (including values past the pack size) raise a clear error instead of silently picking a different sticker.
+
+`DIALOG_RESET_STICKER_INDICES` takes precedence over the single-index setting. `DIALOG_RESET_STICKER_INDEX` remains supported for backward compatibility:
+
+```env
+DIALOG_RESET_STICKER_INDEX=0
+```
+
+If `DIALOG_RESET_STICKER_INDICES` is unset, the listener uses `DIALOG_RESET_STICKER_INDEX` (default `0` = first sticker).
 
 Account B must be able to access that sticker set (installed, or a public pack).
 
-Fallback:
-
-```env
-DIALOG_RESET_STICKER_FILE=/path/to/sticker.webp
-```
-
-If neither source is set, the disappearance is still detected and Account C is notified, but the sticker send is reported as failed.
+If `DIALOG_RESET_STICKER_SET` is not configured, the disappearance is still detected and Account C is notified, but the sticker send is reported as failed.
 
 ### Example notification to Account C
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import random
 from datetime import datetime
 
 from telethon.tl.functions.messages import GetStickerSetRequest
@@ -10,8 +11,8 @@ from config import (
     DIALOG_ABSENT_CONFIRMATIONS,
     DIALOG_MONITOR_INTERVAL,
     DIALOG_MONITOR_TIMEOUT,
-    DIALOG_RESET_STICKER_FILE,
     DIALOG_RESET_STICKER_INDEX,
+    DIALOG_RESET_STICKER_INDICES,
     DIALOG_RESET_STICKER_SET,
     TARGET_USER_ID,
 )
@@ -177,12 +178,52 @@ async def poll_target_dialog(
         return None
 
 
+def get_configured_sticker_indices() -> list[int]:
+    if DIALOG_RESET_STICKER_INDICES:
+        return list(DIALOG_RESET_STICKER_INDICES)
+    return [DIALOG_RESET_STICKER_INDEX]
+
+
+def choose_sticker_index(indices: list[int]) -> int:
+    if not indices:
+        raise RuntimeError(
+            "No sticker indices configured. Set "
+            "DIALOG_RESET_STICKER_INDICES or DIALOG_RESET_STICKER_INDEX."
+        )
+    return random.choice(indices)
+
+
+def validate_sticker_indices(
+    indices: list[int],
+    pack_size: int,
+    set_name: str,
+) -> None:
+    invalid = [index for index in indices if index < 0 or index >= pack_size]
+    if not invalid:
+        return
+
+    valid_range = (
+        f"0-{pack_size - 1}" if pack_size else "none (pack is empty)"
+    )
+    raise RuntimeError(
+        "Invalid sticker index/indices "
+        f"{invalid} for set {set_name!r} "
+        f"({pack_size} stickers; valid range is {valid_range}). "
+        "Indices use Telegram sticker-set document order "
+        "(0 = first sticker), not the visual grid."
+    )
+
+
 async def resolve_reset_sticker(telegram_client):
     if DIALOG_RESET_STICKER_SET:
+        indices = get_configured_sticker_indices()
+        selected = choose_sticker_index(indices)
         logger.info(
-            "Resolving sticker from set %s (index %s).",
+            "Resolving sticker from set %s "
+            "(selected index %s from %s).",
             DIALOG_RESET_STICKER_SET,
-            DIALOG_RESET_STICKER_INDEX,
+            selected,
+            indices,
         )
         sticker_set = await telegram_client(
             GetStickerSetRequest(
@@ -197,36 +238,33 @@ async def resolve_reset_sticker(telegram_client):
             raise RuntimeError(
                 f"Sticker set {DIALOG_RESET_STICKER_SET!r} has no documents."
             )
-        if DIALOG_RESET_STICKER_INDEX >= len(documents):
-            raise RuntimeError(
-                "DIALOG_RESET_STICKER_INDEX "
-                f"{DIALOG_RESET_STICKER_INDEX} is out of range "
-                f"for set {DIALOG_RESET_STICKER_SET!r} "
-                f"({len(documents)} stickers)."
-            )
-        return documents[DIALOG_RESET_STICKER_INDEX]
-
-    if DIALOG_RESET_STICKER_FILE:
-        logger.info(
-            "Using local sticker file for dialog reset test."
+        validate_sticker_indices(
+            indices,
+            len(documents),
+            DIALOG_RESET_STICKER_SET,
         )
-        return DIALOG_RESET_STICKER_FILE
+        return documents[selected]
 
     raise RuntimeError(
-        "No dialog-reset sticker configured. Set "
-        "DIALOG_RESET_STICKER_SET or DIALOG_RESET_STICKER_FILE."
+        "No dialog-reset sticker pack configured. Set "
+        "DIALOG_RESET_STICKER_SET."
     )
 
 
 def sticker_config_summary() -> str:
-    if DIALOG_RESET_STICKER_SET:
+    if not DIALOG_RESET_STICKER_SET:
+        return "not configured"
+
+    if DIALOG_RESET_STICKER_INDICES:
         return (
-            f"set {DIALOG_RESET_STICKER_SET!r} "
-            f"index {DIALOG_RESET_STICKER_INDEX}"
+            f"set {DIALOG_RESET_STICKER_SET!r}, "
+            f"indices {list(DIALOG_RESET_STICKER_INDICES)} (random)"
         )
-    if DIALOG_RESET_STICKER_FILE:
-        return "file"
-    return "not configured"
+
+    return (
+        f"set {DIALOG_RESET_STICKER_SET!r}, "
+        f"index {DIALOG_RESET_STICKER_INDEX}"
+    )
 
 
 async def execute_reset_test(
