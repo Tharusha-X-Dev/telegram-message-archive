@@ -1,5 +1,6 @@
 import asyncio
 
+from dialog_reset import dialog_reset_monitor
 from health import heartbeat
 from logger import setup_logger
 from message_handler import register_handlers
@@ -21,9 +22,11 @@ async def run_application():
     logger.info("Status: Starting")
     logger.info("Automatic reconnection: Enabled")
     logger.info("Health monitoring: Enabled")
+    logger.info("Dialog reset monitoring: Enabled")
     logger.info("===================================")
 
     heartbeat_task = None
+    dialog_monitor_task = None
 
     try:
         # --------------------------------
@@ -45,6 +48,10 @@ async def run_application():
         # --------------------------------
         heartbeat_task = asyncio.create_task(
             heartbeat()
+        )
+
+        dialog_monitor_task = asyncio.create_task(
+            dialog_reset_monitor()
         )
 
         logger.info(
@@ -95,6 +102,20 @@ async def run_application():
 
             try:
                 await heartbeat_task
+
+            except asyncio.CancelledError:
+                pass
+
+        if dialog_monitor_task is not None:
+
+            logger.info(
+                "Stopping dialog reset monitor..."
+            )
+
+            dialog_monitor_task.cancel()
+
+            try:
+                await dialog_monitor_task
 
             except asyncio.CancelledError:
                 pass

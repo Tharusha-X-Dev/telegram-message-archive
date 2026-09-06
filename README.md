@@ -18,6 +18,7 @@ The application connects to a Telegram user account, listens for incoming messag
 - Startup self-test (account, target user, destination chat, send permission)
 - Structured logging with console and rotating file output
 - Health/status commands from the destination chat
+- Controlled dialog reset test: detect TARGET dialog PRESENT → ABSENT, reopen the private chat, send a configured sticker, and notify the destination
 
 ## Architecture
 
@@ -31,6 +32,7 @@ main.py
   +-- connection_notifications.py  (connect/reconnect messages)
   +-- health.py               (background connectivity monitor)
   +-- health_status.py        (health/status command handling)
+  +-- dialog_reset.py         (target dialog PRESENT → ABSENT test)
   +-- shutdown.py             (graceful disconnect)
   +-- logger.py               (logging setup)
 
@@ -67,6 +69,13 @@ Background:
       +-- Detects disconnection
       +-- Detects recovery
       +-- Sends reconnection notification with downtime
+
+  Dialog Reset Monitor --[60s interval]--> iter_dialogs()
+      +-- Requires confirmed PRESENT, then consecutive ABSENT polls
+      +-- Ignores API/network failures (does not treat them as deletion)
+      +-- Resolves TARGET_USER_ID, send_file() sticker to Account A
+      +-- Notifies DESTINATION_CHAT_ID
+      +-- Stays disarmed until the dialog is PRESENT again
 ```
 
 ## Project Structure
@@ -87,10 +96,12 @@ telegram-message-archive/
 +-- connection_notifications.py  (connection/reconnection alerts)
 +-- health.py               (background health monitor)
 +-- health_status.py        (health/status command handling)
++-- dialog_reset.py         (dialog disappearance test monitor)
 +-- startup_check.py        (pre-flight validation)
 +-- shutdown.py             (graceful shutdown)
 +-- logger.py               (logging configuration)
 +-- test_health_status.py   (health/status command tests)
++-- test_dialog_reset.py    (dialog reset detector tests)
 |
 +-- logs/
 |   +-- app.log             (rotating, 5MB x 3 backups)
@@ -154,14 +165,23 @@ TELEGRAM_API_ID=your_api_id
 TELEGRAM_API_HASH=your_api_hash
 TARGET_USER_ID=your_target_user_id
 DESTINATION_CHAT_ID=your_destination_chat_id
+
+DIALOG_RESET_STICKER_SET=YourStickerSetShortName
+DIALOG_RESET_STICKER_INDEX=0
 ```
 
 | Variable | Description |
 |---|---|
 | `TELEGRAM_API_ID` | Your Telegram API ID from my.telegram.org |
 | `TELEGRAM_API_HASH` | Your Telegram API hash from my.telegram.org |
-| `TARGET_USER_ID` | Telegram user ID of the messages to monitor |
+| `TARGET_USER_ID` | Telegram user ID of the messages to monitor (canonical target) |
 | `DESTINATION_CHAT_ID` | Chat ID where messages are forwarded |
+| `DIALOG_MONITOR_INTERVAL` | Seconds between dialog scans (default `60`) |
+| `DIALOG_MONITOR_TIMEOUT` | Seconds before a dialog scan is treated as a failed poll (default `15`) |
+| `DIALOG_ABSENT_CONFIRMATIONS` | Consecutive successful ABSENT polls required before action (default `2`) |
+| `DIALOG_RESET_STICKER_SET` | Preferred sticker source: sticker pack short name (from the pack URL, `t.me/addstickers/<short_name>`) |
+| `DIALOG_RESET_STICKER_INDEX` | Zero-based sticker index inside that pack (default `0`) |
+| `DIALOG_RESET_STICKER_FILE` | Optional local `.webp` path. Used only if `DIALOG_RESET_STICKER_SET` is unset. May upload as a document rather than a sticker. |
 
 ## Running
 
@@ -194,6 +214,7 @@ Connected to Telegram
 Message listener started.
 Waiting for messages...
 Health monitor started.
+Dialog reset monitor started.
 ```
 
 ## Supported Media
@@ -251,6 +272,61 @@ Uptime: 3h 27m 14s
 
 Commands are case-insensitive. Messages from any other chat or user are ignored for these commands.
 
+## Controlled Dialog Reset Test
+
+This is a controlled test among accounts you own:
+
+- Account A = `TARGET_USER_ID` (test sender)
+- Account B = this listener (persistent Telethon session)
+- Account C = `DESTINATION_CHAT_ID`
+
+When Account A deletes the private conversation for both sides, the chat may disappear from Account B's dialog list. The listener detects a confirmed **PRESENT → ABSENT** transition, then:
+
+1. Ignores temporary `iter_dialogs()` / network / API failures (those never count as deletion).
+2. Resolves `TARGET_USER_ID` again with `get_entity()` on the existing session.
+3. Reopens the private conversation by sending a configured sticker with `send_file()`.
+4. Notifies Account C.
+
+The monitor shares the existing Telethon client and event loop. It does not create a second client or session. Message forwarding and health monitoring are unchanged.
+
+### Sticker configuration
+
+Preferred (real Telegram sticker, Telethon 1.44):
+
+1. Open the sticker pack in Telegram and copy the short name from `https://t.me/addstickers/<short_name>`.
+2. Set `DIALOG_RESET_STICKER_SET=<short_name>`.
+3. Optionally set `DIALOG_RESET_STICKER_INDEX` (default `0` = first sticker in the pack).
+
+Account B must be able to access that sticker set (installed, or a public pack).
+
+Fallback:
+
+```env
+DIALOG_RESET_STICKER_FILE=/path/to/sticker.webp
+```
+
+If neither source is set, the disappearance is still detected and Account C is notified, but the sticker send is reported as failed.
+
+### Example notification to Account C
+
+```text
+⚠️ TEST DIALOG RESET
+
+Target: @example
+Previous state: Present
+Current state: Absent
+Conversation reopened: ✅
+Sticker sent: ✅
+Time: 20:15:32
+```
+
+### Debouncing
+
+- The detector must first observe the target dialog as **PRESENT**.
+- Then it must observe **ABSENT** for `DIALOG_ABSENT_CONFIRMATIONS` consecutive successful polls (default 2, about two minutes at the default 60s interval).
+- Failed polls reset the absence streak and never fire.
+- After a trigger, no further sticker is sent until the dialog is observed as **PRESENT** again.
+
 ## Reliability
 
 ### Automatic Reconnection
@@ -260,6 +336,10 @@ Telethon is configured with `auto_reconnect=True`, `connection_retries=None`, an
 ### Health Monitoring
 
 A background task checks Telegram connectivity every 5 seconds using `client.get_me()` with a 3-second timeout. When a disconnection is detected, the monitor tracks downtime and sends a reconnection notification (with duration) once connectivity is restored.
+
+### Dialog Reset Monitoring
+
+A second background task on the same client scans dialogs with `iter_dialogs()` every 60 seconds by default. This is the same Telegram API as `get_dialogs()`, but pagination-safe and it can stop early when `TARGET_USER_ID` is found. Archived chats are included, so archiving the target is not treated as deletion. A disconnected client or a timed-out/failed poll is treated as unknown, not absent.
 
 ### Startup Self-Test
 
@@ -277,9 +357,10 @@ If any check fails, the application exits with a clear error message.
 Press `Ctrl+C` to trigger a clean shutdown:
 
 1. Health monitor task is cancelled and awaited
-2. Shutdown notification is sent to destination (if connected)
-3. Telegram client is disconnected
-4. Application exits without pending tasks or tracebacks
+2. Dialog reset monitor task is cancelled and awaited
+3. Shutdown notification is sent to destination (if connected)
+4. Telegram client is disconnected
+5. Application exits without pending tasks or tracebacks
 
 ### Log Rotation
 
@@ -301,6 +382,12 @@ YYYY-MM-DD HH:MM:SS | LEVEL | message
 
 Logs are rotated when they reach 5 MB, with up to 3 backup files retained.
 
+## Tests
+
+```bash
+python -m pytest test_health_status.py test_dialog_reset.py
+```
+
 ## Security
 
 Never commit or share:
@@ -320,6 +407,11 @@ The Telegram session file provides full authenticated access to the account and 
 - No database or message persistence
 - Media forwarded as-is; no transcoding or compression
 - Session file must be created interactively on first run
+- Dialog reset detection is polling-based; Telethon has no reliable push event for private dialog removal
+- Delete-for-me vs delete-for-everyone cannot be distinguished from the dialog list
+- A deleted Telegram account often remains in the dialog list as "Deleted Account" and will not fire ABSENT
+- Blocking a user usually leaves the dialog in the list
+- `get_entity(TARGET_USER_ID)` after disappearance depends on the session entity cache (populated at startup and by prior messages)
 
 ## License
 
